@@ -386,6 +386,28 @@ _ksu_fix_selinux_hide_linkage() {
   fi
 }
 
+# pershoot dev-susfs may call SUSFS functions that the SUSFS built into
+# kernel/common does not provide yet (sus_path_uid_filter). Drop those calls so
+# the build links; becomes a no-op once kernel/common has the feature.
+_ksu_fix_sus_path_uid_filter() {
+  local hdr="common/include/linux/susfs.h"
+  local tracker="KernelSU-Next/kernel/manager/throne_tracker.h"
+  local dispatch="KernelSU-Next/kernel/supercall/dispatch.c"
+
+  [[ -f "$hdr" ]] || die "${hdr} not found"
+  if grep -q 'susfs_parse_sus_path_app_strings' "$hdr"; then
+    echo "kernel SUSFS has sus_path_uid_filter, nothing to remove"
+    return 0
+  fi
+
+  log "Removing sus_path_uid_filter calls (not in kernel SUSFS)"
+  sed -i '/susfs_parse_sus_path_app_strings();/d' "$tracker"
+  sed -i '/case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:/,/return 0;/d' "$dispatch"
+
+  ! grep -qE 'susfs_parse_sus_path_app_strings|susfs_set_sus_path_uid_filter' "$tracker" "$dispatch" \
+    || die "failed to remove sus_path_uid_filter calls"
+}
+
 setup_kernelsu() {
   cd "$KERNEL_DIR"
 
@@ -405,6 +427,10 @@ setup_kernelsu() {
   fi
 
   (cd KernelSU-Next/kernel && _ksu_stamp_version)
+
+  if (( SUSFS )); then
+    _ksu_fix_sus_path_uid_filter
+  fi
 
   # fix task_pid_nr undeclared (samsung_kdp.c), harus sebelum bazel build
   bash "${GITHUB_WORKSPACE:-$PWD}/patches/ksu-fix-sched.sh" "${KERNEL_DIR}"
