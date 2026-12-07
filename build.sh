@@ -387,8 +387,9 @@ _ksu_fix_selinux_hide_linkage() {
 }
 
 # pershoot dev-susfs may call SUSFS functions that the SUSFS built into
-# kernel/common does not provide yet (sus_path_uid_filter). Drop those calls so
-# the build links; becomes a no-op once kernel/common has the feature.
+# kernel/common does not provide yet (sus_path_uid_filter, priority uid
+# filter). Drop those calls so the build links; becomes a no-op once
+# kernel/common has the feature.
 _ksu_fix_sus_path_uid_filter() {
   local hdr="common/include/linux/susfs.h"
   local tracker="KernelSU-Next/kernel/manager/throne_tracker.h"
@@ -404,17 +405,40 @@ _ksu_fix_sus_path_uid_filter() {
   fi
   [[ -f "$hdr" ]] || die "SUSFS header not found (checked common/ and ${PATCH_DIR}/susfs/)"
 
-  if grep -q 'susfs_parse_sus_path_app_strings' "$hdr"; then
-    echo "kernel SUSFS has sus_path_uid_filter, nothing to remove"
+  # Check each uid-filter function independently: SUSFS v2.3.0 declares
+  # neither susfs_parse_sus_path_app_strings nor
+  # susfs_parse_priority_app_strings, so both calls must go. A future
+  # SUSFS that declares one (or both) keeps the corresponding call.
+  local need_path=1 need_prio=1
+  grep -q 'susfs_parse_sus_path_app_strings' "$hdr" && need_path=0
+  grep -q 'susfs_parse_priority_app_strings' "$hdr" && need_prio=0
+
+  if (( ! need_path && ! need_prio )); then
+    echo "kernel SUSFS has sus_path_uid_filter + priority uid filter, nothing to remove"
     return 0
   fi
 
-  log "Removing sus_path_uid_filter calls (not in kernel SUSFS)"
-  sed -i '/susfs_parse_sus_path_app_strings();/d' "$tracker"
-  sed -i '/case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:/,/return 0;/d' "$dispatch"
+  if (( need_path )); then
+    log "Removing sus_path_uid_filter calls (not in kernel SUSFS)"
+    sed -i '/susfs_parse_sus_path_app_strings();/d' "$tracker"
+    sed -i '/case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:/,/return 0;/d' "$dispatch"
+  fi
 
-  ! grep -qE 'susfs_parse_sus_path_app_strings|susfs_set_sus_path_uid_filter' "$tracker" "$dispatch" \
-    || die "failed to remove sus_path_uid_filter calls"
+  if (( need_prio )); then
+    log "Removing priority uid filter call (not in kernel SUSFS)"
+    sed -i '/susfs_parse_priority_app_strings();/d' "$tracker"
+  fi
+
+  # Verify: every call we had to drop is really gone.
+  local bad=0
+  if (( need_path )) && grep -qE 'susfs_parse_sus_path_app_strings|susfs_set_sus_path_uid_filter' "$tracker" "$dispatch"; then
+    bad=1
+  fi
+  if (( need_prio )) && grep -q 'susfs_parse_priority_app_strings' "$tracker"; then
+    bad=1
+  fi
+  (( bad )) && die "failed to remove missing SUSFS uid-filter calls"
+  return 0
 }
 
 setup_kernelsu() {
