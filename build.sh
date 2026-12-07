@@ -394,7 +394,16 @@ _ksu_fix_sus_path_uid_filter() {
   local tracker="KernelSU-Next/kernel/manager/throne_tracker.h"
   local dispatch="KernelSU-Next/kernel/supercall/dispatch.c"
 
-  [[ -f "$hdr" ]] || die "${hdr} not found"
+  # SUSFS header may not be in common/ yet: setup_kernelsu runs before
+  # setup_susfs, and target 6.12 uses a clean GKI common without SUSFS.
+  # Fall back to the bundled patch source, which is the SUSFS that
+  # setup_susfs will install. Prefer the installed header when present
+  # (target 6.12-susfs already carries SUSFS v2.4.0 in common/).
+  if [[ ! -f "$hdr" ]]; then
+    hdr="${PATCH_DIR}/susfs/susfs.h"
+  fi
+  [[ -f "$hdr" ]] || die "SUSFS header not found (checked common/ and ${PATCH_DIR}/susfs/)"
+
   if grep -q 'susfs_parse_sus_path_app_strings' "$hdr"; then
     echo "kernel SUSFS has sus_path_uid_filter, nothing to remove"
     return 0
