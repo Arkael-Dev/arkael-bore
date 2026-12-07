@@ -398,49 +398,32 @@ _ksu_apply_manager_patch() {
   echo "KSU_NEXT_MANAGER_LIST now has ${count} manager signature(s)"
 }
 
-# KernelSU-Next dev-susfs calls susfs_parse_sus_path_app_strings() in
-# manager/throne_tracker.h (renewing the sus-path uid filter), but the
-# bundled SUSFS v2.3.0 does not provide that function — it only has
-# susfs_parse_priority_app_strings(). With CONFIG_KSU_SUSFS_SUS_PATH
-# enabled the build breaks with:
-#   error: call to undeclared function 'susfs_parse_sus_path_app_strings'
-# SUSFS v2.3.0 has no sus-path uid filter at all, so there is nothing to
-# renew; the call is commented out when the bundled SUSFS does not declare
-# it, and restored automatically if SUSFS is updated to a version that does.
-# Idempotent; fails loudly if the file layout changes.
+# pershoot dev-susfs may call SUSFS functions that the bundled SUSFS v2.3.0
+# does not provide yet (sus_path_uid_filter). Drop those calls so the build
+# links; becomes a no-op once SUSFS is updated to a version that declares
+# them. Covers both call sites: throne_tracker.h
+# (susfs_parse_sus_path_app_strings) and dispatch.c
+# (CMD_SUSFS_SET_SUS_PATH_UID_FILTER / susfs_set_sus_path_uid_filter).
 _ksu_apply_susfs_compat_patch() {
   local ksu_dir="${KERNEL_DIR}/KernelSU-Next"
   local header="${ksu_dir}/kernel/manager/throne_tracker.h"
+  local dispatch="${ksu_dir}/kernel/supercall/dispatch.c"
   local susfs_h="${KERNEL_DIR}/common/include/linux/susfs.h"
-  local call="susfs_parse_sus_path_app_strings"
-  local marker="SUSFS_COMPAT_NO_SUS_PATH_APP_STRINGS"
 
   [[ -f "$header" ]] || die "${header} not found"
+  [[ -f "$dispatch" ]] || die "${dispatch} not found"
 
-  if grep -q "$call" "$susfs_h" 2>/dev/null; then
-    # Bundled SUSFS provides it — make sure the call is present.
-    if grep -q "$marker" "$header"; then
-      log "SUSFS now declares ${call} — restoring the call in throne_tracker.h"
-      sed -i "s|^[[:space:]]*/\* ${marker} \*/[[:space:]]*$|\t${call}();|" "$header"
-      grep -q "${call}();" "$header" \
-        || die "failed to restore ${call}() call in ${header}"
-    else
-      echo "SUSFS declares ${call} — throne_tracker.h needs no compat fix"
-    fi
+  if grep -q 'susfs_parse_sus_path_app_strings' "$susfs_h" 2>/dev/null; then
+    echo "SUSFS has sus_path_uid_filter, nothing to remove"
     return 0
   fi
 
-  # Bundled SUSFS lacks it — comment the call out (once).
-  if grep -q "$marker" "$header"; then
-    echo "throne_tracker.h already carries the SUSFS compat fix — skipping"
-    return 0
-  fi
-  grep -q "${call}();" "$header" \
-    || die "${call}() call not found in ${header} — layout changed, fix _ksu_apply_susfs_compat_patch"
-  log "Guarding ${call}() call (bundled SUSFS v2.3.0 lacks it)"
-  sed -i "s|^[[:space:]]*${call}();[[:space:]]*$|\t/* ${marker} */|" "$header"
-  grep -q "$marker" "$header" \
-    || die "failed to guard ${call}() call in ${header}"
+  log "Removing sus_path_uid_filter calls (not in bundled SUSFS v2.3.0)"
+  sed -i '/susfs_parse_sus_path_app_strings();/d' "$header"
+  sed -i '/case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:/,/return 0;/d' "$dispatch"
+
+  ! grep -qE 'susfs_parse_sus_path_app_strings|susfs_set_sus_path_uid_filter' "$header" "$dispatch" \
+    || die "failed to remove sus_path_uid_filter calls"
 }
 
 # dev-susfs enables CONFIG_KSU_SUSFS by default, and with it the KernelSU code
